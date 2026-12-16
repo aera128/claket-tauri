@@ -1,0 +1,4 @@
+[env]
+# audiopus_sys vendors Opus with a CMakeLists.txt that requires the pre-3.5
+# compatibility policy; newer CMake versions reject it without this variable.
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"
