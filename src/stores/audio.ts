@@ -4,6 +4,33 @@ import { Store } from "@tauri-apps/plugin-store";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "vue-sonner";
 
+const SETTINGS_SAVE_DEBOUNCE_MS = 300;
+const POSITION_UPDATE_INTERVAL_MS = 50;
+const METER_UPDATE_INTERVAL_MS = 33;
+
+let settingsStorePromise: Promise<Store> | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let animationFrameId: number | null = null;
+let lastPositionTick = 0;
+let lastMeterUpdate = 0;
+
+function getSettingsStore(): Promise<Store> {
+  if (!settingsStorePromise) {
+    settingsStorePromise = Store.load("store.bin").catch((error) => {
+      settingsStorePromise = null;
+      throw error;
+    });
+  }
+  return settingsStorePromise;
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
+  );
+}
+
 export interface SoundButton {
   id: number;
   path: string | null;
@@ -59,7 +86,7 @@ export const useAudioStore = defineStore("audio", {
     pageNames: [] as string[],
     dragPosition: null as { page: number, x: number, y: number } | null,
     lastUpdateTimestamp: new Map<number, number>(),
-    reducedMotion: true,
+    reducedMotion: prefersReducedMotion(),
     accentColor: "Default",
     masterLevels: { peak: 0, rms: 0 },
     isVUMeterExpanded: false,
@@ -77,6 +104,13 @@ export const useAudioStore = defineStore("audio", {
     paginatedButtons: (state) => {
       const start = state.currentPage * state.itemsPerPage;
       return state.buttons.slice(start, start + state.itemsPerPage);
+    },
+    latestProgressByButton: (state) => {
+      const map = new Map<string, AudioProgress>();
+      for (const progress of state.activeProgresses.values()) {
+        map.set(progress.id, progress);
+      }
+      return map;
     },
     hasActiveSounds: (state) => state.activeProgresses.size > 0,
     allPaused: (state) => {
@@ -120,25 +154,51 @@ export const useAudioStore = defineStore("audio", {
     },
 
     startAnimationLoop() {
-      const loop = () => {
-        const now = Date.now();
-        this.activeProgresses.forEach((progress, instanceId) => {
-          if (this.seekingInstanceId === instanceId) return;
+      if (animationFrameId !== null) return;
 
-          if (!progress.is_paused) {
-             const elapsedSinceSync = now - progress.last_sync_time;
-             const projected = progress.last_sync_pos + elapsedSinceSync;
-             progress.position_ms = Math.min(progress.duration_ms, projected);
-          }
-        });
-        requestAnimationFrame(loop);
+      const loop = (frameTime: number) => {
+        animationFrameId = null;
+        if (this.activeProgresses.size === 0 || document.hidden) return;
+
+        if (frameTime - lastPositionTick >= POSITION_UPDATE_INTERVAL_MS) {
+          lastPositionTick = frameTime;
+          const now = Date.now();
+          this.activeProgresses.forEach((progress, instanceId) => {
+            if (this.seekingInstanceId === instanceId) return;
+
+            if (!progress.is_paused) {
+              const elapsedSinceSync = now - progress.last_sync_time;
+              const projected = progress.last_sync_pos + elapsedSinceSync;
+              progress.position_ms = Math.min(progress.duration_ms, projected);
+            }
+          });
+        }
+
+        animationFrameId = requestAnimationFrame(loop);
       };
-      requestAnimationFrame(loop);
+
+      lastPositionTick = 0;
+      animationFrameId = requestAnimationFrame(loop);
     },
 
     setupListeners() {
       listen<{ peak: number, rms: number }>("master-level", (event) => {
-        this.masterLevels = event.payload;
+        const now = Date.now();
+        if (now - lastMeterUpdate < METER_UPDATE_INTERVAL_MS) return;
+
+        const { peak, rms } = event.payload;
+        if (this.masterLevels.peak === peak && this.masterLevels.rms === rms) {
+          return;
+        }
+
+        lastMeterUpdate = now;
+        this.masterLevels = { peak, rms };
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) {
+          this.startAnimationLoop();
+        }
       });
 
       listen<AudioProgress>("audio-progress", (event) => {
@@ -167,7 +227,9 @@ export const useAudioStore = defineStore("audio", {
             if (payload.is_paused) {
                 existing.position_ms = payload.position_ms;
                 if (Array.from(this.activeProgresses.values()).every(p => p.is_paused)) {
-                  this.masterLevels = { peak: 0, rms: 0 };
+                  if (this.masterLevels.peak !== 0 || this.masterLevels.rms !== 0) {
+                    this.masterLevels = { peak: 0, rms: 0 };
+                  }
                 }
             }
         } else {
@@ -176,6 +238,7 @@ export const useAudioStore = defineStore("audio", {
                 last_sync_time: now,
                 last_sync_pos: payload.position_ms
             });
+            this.startAnimationLoop();
         }
         
         const button = this.buttons.find(b => b.id.toString() === payload.id);
@@ -213,12 +276,14 @@ export const useAudioStore = defineStore("audio", {
       }
     },
 
-    async setOutputDevice(deviceName: string) {
+    async setOutputDevice(deviceName: string, silent = false) {
       try {
         await invoke("set_audio_device", { deviceName });
         this.currentDevice = deviceName;
-        await this.saveSettings();
-        toast.success(`Output set to ${deviceName}`);
+        if (!silent) {
+          await this.saveSettings();
+          toast.success(`Output set to ${deviceName}`);
+        }
       } catch (e) {
         console.error("Failed to set audio device", e);
       }
@@ -510,8 +575,16 @@ export const useAudioStore = defineStore("audio", {
     },
 
     async saveSettings() {
+      if (saveTimer) clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        saveTimer = null;
+        void this.flushSettings();
+      }, SETTINGS_SAVE_DEBOUNCE_MS);
+    },
+
+    async flushSettings() {
       try {
-        const store = await Store.load("store.bin");
+        const store = await getSettingsStore();
         const buttonsToSave = this.buttons.map(b => ({
             id: b.id,
             path: b.path,
@@ -538,7 +611,7 @@ export const useAudioStore = defineStore("audio", {
 
     async loadSettings() {
       try {
-        const store = await Store.load("store.bin");
+        const store = await getSettingsStore();
         const savedButtons = await store.get<any[]>("buttons");
         const savedTotalPages = await store.get<number>("totalPages");
         const savedPageNames = await store.get<string[]>("pageNames");
@@ -604,7 +677,7 @@ export const useAudioStore = defineStore("audio", {
         
         const savedDevice = await store.get<string>("currentDevice");
         if (savedDevice) {
-          await this.setOutputDevice(savedDevice);
+          await this.setOutputDevice(savedDevice, true);
         }
       } catch (e) {
         console.error("Failed to load settings", e);

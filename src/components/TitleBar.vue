@@ -51,6 +51,8 @@ onUnmounted(() => {
       <!-- Mac Style -->
       <div v-if="store.titlebarStyle === 'mac'" class="flex items-center px-3 gap-2 h-full group">
         <button
+          type="button"
+          aria-label="Close window"
           @click="close"
           @mousedown.stop
           class="w-3 h-3 rounded-full bg-[#ff5f57] border border-black/10 flex items-center justify-center transition-all"
@@ -58,6 +60,8 @@ onUnmounted(() => {
           <X :size="8" class="text-black/60 opacity-0 group-hover:opacity-100" />
         </button>
         <button
+          type="button"
+          aria-label="Minimize window"
           @click="minimize"
           @mousedown.stop
           class="w-3 h-3 rounded-full bg-[#ffbd2e] border border-black/10 flex items-center justify-center transition-all"
@@ -65,6 +69,8 @@ onUnmounted(() => {
           <Minus :size="8" class="text-black/60 opacity-0 group-hover:opacity-100" />
         </button>
         <button
+          type="button"
+          :aria-label="isMaximized ? 'Restore window' : 'Maximize window'"
           @click="toggleMaximize"
           @mousedown.stop
           class="w-3 h-3 rounded-full bg-[#28c940] border border-black/10 flex items-center justify-center transition-all"
@@ -77,6 +83,8 @@ onUnmounted(() => {
       <!-- Windows Style -->
       <div v-else class="flex h-full">
         <button
+          type="button"
+          aria-label="Minimize window"
           @click="minimize"
           @mousedown.stop
           class="inline-flex items-center justify-center w-11 h-8 hover:bg-accent/50 transition-colors"
@@ -84,6 +92,8 @@ onUnmounted(() => {
           <Minus :size="14" />
         </button>
         <button
+          type="button"
+          :aria-label="isMaximized ? 'Restore window' : 'Maximize window'"
           @click="toggleMaximize"
           @mousedown.stop
           class="inline-flex items-center justify-center w-11 h-8 hover:bg-accent/50 transition-colors"
@@ -92,6 +102,8 @@ onUnmounted(() => {
           <Square v-else :size="12" />
         </button>
         <button
+          type="button"
+          aria-label="Close window"
           @click="close"
           @mousedown.stop
           class="inline-flex items-center justify-center w-11 h-8 hover:bg-destructive hover:text-destructive-foreground transition-colors"
@@ -110,10 +122,3 @@ onUnmounted(() => {
     </div>
   </div>
 </template>
-
-<style scoped>
-/* Ensure the titlebar doesn't block clicks to things below it, except for the buttons */
-div {
-  transition: background-color 0.2s;
-}
-</style>

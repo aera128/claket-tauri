@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, useCallback, watch } from "vue";
+import { ref, onMounted, onUnmounted, watch } from "vue";
 import { cn } from "@/lib/utils";
-import { animate } from "motion-v";
+import {
+  useSharedLayoutChange,
+  useSharedPointerMove,
+} from "@/composables/useSharedPointer";
 
 interface GlowingEffectProps {
   blur?: number;
@@ -29,104 +32,120 @@ const props = withDefaults(defineProps<GlowingEffectProps>(), {
 });
 
 const containerRef = ref<HTMLDivElement | null>(null);
-const lastPosition = { x: 0, y: 0 };
-let animationFrameRef = 0;
 
-const handleMove = (e?: MouseEvent | { x: number; y: number }) => {
-  if (!containerRef.value) return;
+let rect: DOMRect | null = null;
+let resizeObserver: ResizeObserver | null = null;
+let unsubscribePointer: (() => void) | null = null;
+let unsubscribeLayout: (() => void) | null = null;
+let isActive = false;
+let currentAngle = 0;
 
-  if (animationFrameRef) {
-    cancelAnimationFrame(animationFrameRef);
+const updateRect = () => {
+  if (containerRef.value) {
+    rect = containerRef.value.getBoundingClientRect();
+  }
+};
+
+const applyPointer = (mouseX: number, mouseY: number) => {
+  const element = containerRef.value;
+  if (!element || !rect) return;
+
+  const { left, top, width, height } = rect;
+  const centerX = left + width * 0.5;
+  const centerY = top + height * 0.5;
+  const distanceFromCenter = Math.hypot(mouseX - centerX, mouseY - centerY);
+  const inactiveRadius = 0.5 * Math.min(width, height) * props.inactiveZone;
+
+  if (distanceFromCenter < inactiveRadius) {
+    if (isActive) {
+      isActive = false;
+      element.style.setProperty("--active", "0");
+    }
+    return;
   }
 
-  animationFrameRef = requestAnimationFrame(() => {
-    const element = containerRef.value;
-    if (!element) return;
+  const inProximity =
+    mouseX > left - props.proximity &&
+    mouseX < left + width + props.proximity &&
+    mouseY > top - props.proximity &&
+    mouseY < top + height + props.proximity;
 
-    const { left, top, width, height } = element.getBoundingClientRect();
-    const mouseX = e?.x ?? lastPosition.x;
-    const mouseY = e?.y ?? lastPosition.y;
-
-    if (e) {
-      lastPosition.x = mouseX;
-      lastPosition.y = mouseY;
-    }
-
-    const center = [left + width * 0.5, top + height * 0.5];
-    const distanceFromCenter = Math.hypot(mouseX - center[0], mouseY - center[1]);
-    const inactiveRadius = 0.5 * Math.min(width, height) * props.inactiveZone;
-
-    if (distanceFromCenter < inactiveRadius) {
+  if (!inProximity) {
+    if (isActive) {
+      isActive = false;
       element.style.setProperty("--active", "0");
-      return;
     }
+    return;
+  }
 
-    const isActive =
-      mouseX > left - props.proximity &&
-      mouseX < left + width + props.proximity &&
-      mouseY > top - props.proximity &&
-      mouseY < top + height + props.proximity;
+  if (!isActive) {
+    isActive = true;
+    element.style.setProperty("--active", "1");
+  }
 
-    element.style.setProperty("--active", isActive ? "1" : "0");
+  const targetAngle =
+    (180 * Math.atan2(mouseY - centerY, mouseX - centerX)) / Math.PI + 90;
+  const angleDiff = ((targetAngle - currentAngle + 180) % 360) - 180;
+  const nextAngle = currentAngle + angleDiff;
 
-    if (!isActive) return;
+  if (Math.abs(nextAngle - currentAngle) > 0.1) {
+    currentAngle = nextAngle;
+    element.style.setProperty("--start", String(currentAngle));
+  }
+};
 
-    const currentAngle = parseFloat(element.style.getPropertyValue("--start")) || 0;
-    let targetAngle = (180 * Math.atan2(mouseY - center[1], mouseX - center[0])) / Math.PI + 90;
-
-    const angleDiff = ((targetAngle - currentAngle + 180) % 360) - 180;
-    const newAngle = currentAngle + angleDiff;
-
-    animate(currentAngle, newAngle, {
-      duration: props.movementDuration,
-      ease: [0.16, 1, 0.3, 1],
-      onUpdate: (value) => {
-        element.style.setProperty("--start", String(value));
-      },
-    });
-  });
+const handleLayoutChange = () => {
+  updateRect();
 };
 
 onMounted(() => {
-  const handleScroll = () => handleMove();
-  const handlePointerMove = (e: PointerEvent) => handleMove(e);
+  updateRect();
+  unsubscribePointer = useSharedPointerMove(applyPointer);
+  unsubscribeLayout = useSharedLayoutChange(handleLayoutChange);
 
-  window.addEventListener("scroll", handleScroll, { passive: true });
-  document.body.addEventListener("pointermove", handlePointerMove, { passive: true });
-
-  onUnmounted(() => {
-    if (animationFrameRef) {
-      cancelAnimationFrame(animationFrameRef);
-    }
-    window.removeEventListener("scroll", handleScroll);
-    document.body.removeEventListener("pointermove", handlePointerMove);
-  });
+  if (containerRef.value && typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver(updateRect);
+    resizeObserver.observe(containerRef.value);
+  }
 });
 
-watch(() => props.disabled, (isDisabled) => {
+onUnmounted(() => {
+  unsubscribePointer?.();
+  unsubscribeLayout?.();
+  resizeObserver?.disconnect();
+  resizeObserver = null;
+});
+
+watch(
+  () => props.disabled,
+  (isDisabled) => {
     if (isDisabled && containerRef.value) {
-        containerRef.value.style.setProperty("--active", "0");
+      isActive = false;
+      containerRef.value.style.setProperty("--active", "0");
     }
-});
+  },
+);
 </script>
 
 <template>
   <div
     v-if="glow || disabled"
-    :class="cn(
-      'pointer-events-none absolute -inset-px rounded-[inherit] border opacity-0 transition-opacity',
-      glow && 'opacity-100',
-      variant === 'white' && 'border-white',
-      disabled && 'block'
-    )"
+    :class="
+      cn(
+        'pointer-events-none absolute -inset-px rounded-[inherit] border opacity-0 transition-opacity',
+        glow && 'opacity-100',
+        variant === 'white' && 'border-white',
+        disabled && 'block',
+      )
+    "
   />
   <div
     ref="containerRef"
     :style="{
       '--blur': `${blur}px`,
       '--spread': spread,
-      '--start': '0',
       '--active': '0',
+      '--movement-duration': `${movementDuration}s`,
       '--glowingeffect-border-width': `${borderWidth}px`,
       '--repeating-conic-gradient-times': '5',
       '--gradient':
@@ -145,26 +164,30 @@ watch(() => props.disabled, (isDisabled) => {
                #dd7bbb calc(100% / var(--repeating-conic-gradient-times))
              )`,
     }"
-    :class="cn(
-      'pointer-events-none absolute inset-0 rounded-[inherit] opacity-100 transition-opacity',
-      glow && 'opacity-100',
-      blur > 0 && 'blur-[var(--blur)]',
-      className,
-      disabled && 'hidden'
-    )"
+    :class="
+      cn(
+        'glow-surface pointer-events-none absolute inset-0 rounded-[inherit] opacity-100 transition-opacity',
+        glow && 'opacity-100',
+        blur > 0 && 'blur-[var(--blur)]',
+        className,
+        disabled && 'hidden',
+      )
+    "
   >
     <div
-      :class="cn(
-        'glow',
-        'rounded-[inherit]',
-        'after:content-[\'\'] after:rounded-[inherit] after:absolute after:inset-[calc(-1*var(--glowingeffect-border-width))]',
-        'after:[border:var(--glowingeffect-border-width)_solid_transparent]',
-        'after:[background:var(--gradient)] after:[background-attachment:fixed]',
-        'after:opacity-[var(--active)] after:transition-opacity after:duration-300',
-        'after:[mask-clip:padding-box,border-box]',
-        'after:[mask-composite:intersect]',
-        'after:[mask-image:linear-gradient(#0000,#0000),conic-gradient(from_calc((var(--start)-var(--spread))*1deg),#00000000_0deg,#fff,#00000000_calc(var(--spread)*2deg))]'
-      )"
+      :class="
+        cn(
+          'glow',
+          'rounded-[inherit]',
+          `after:content-[''] after:rounded-[inherit] after:absolute after:inset-[calc(-1*var(--glowingeffect-border-width))]`,
+          'after:[border:var(--glowingeffect-border-width)_solid_transparent]',
+          'after:[background:var(--gradient)] after:[background-attachment:fixed]',
+          'after:opacity-[var(--active)] after:transition-opacity after:duration-300',
+          'after:[mask-clip:padding-box,border-box]',
+          'after:[mask-composite:intersect]',
+          'after:[mask-image:linear-gradient(#0000,#0000),conic-gradient(from_calc((var(--start)-var(--spread))*1deg),#00000000_0deg,#fff,#00000000_calc(var(--spread)*2deg))]',
+        )
+      "
     />
   </div>
 </template>
@@ -175,5 +198,11 @@ watch(() => props.disabled, (isDisabled) => {
   width: 100%;
   height: 100%;
   position: relative;
+}
+
+.glow-surface {
+  transition-property: --start;
+  transition-duration: var(--movement-duration, 2s);
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
 }
 </style>

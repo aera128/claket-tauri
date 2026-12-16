@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { cn } from "@inspira-ui/plugins";
+import { cn } from "@/lib/utils";
 import { computed } from "vue";
 
 interface AuroraBackgroundProps {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from "vue";
+import { ref, computed, onUnmounted, watch } from "vue";
 import { useAudioStore } from "@/stores/audio";
 import {
     ContextMenu,
@@ -134,12 +134,16 @@ const handleClearShortcut = async () => {
     isShortcutOpen.value = false;
 };
 
-onMounted(() => {
-    window.addEventListener("keydown", handleKeyCapture);
+watch(isShortcutOpen, (open) => {
+    if (open) {
+        window.addEventListener("keydown", handleKeyCapture, true);
+    } else {
+        window.removeEventListener("keydown", handleKeyCapture, true);
+    }
 });
 
 onUnmounted(() => {
-    window.removeEventListener("keydown", handleKeyCapture);
+    window.removeEventListener("keydown", handleKeyCapture, true);
 });
 
 const handlePlay = async () => {
@@ -231,13 +235,17 @@ const reset = async () => {
     });
 };
 
-const activeInstancesList = computed(() => {
-    return store.queueList.filter((item) => item.id === props.id.toString());
-});
+const handleCardKeydown = (e: KeyboardEvent) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        void handlePlay();
+    }
+};
 
 const progressPercent = computed(() => {
-    if (activeInstancesList.value.length === 0) return 0;
-    const latest = activeInstancesList.value[0];
+    const latest = store.latestProgressByButton.get(props.id.toString());
+    if (!latest || latest.duration_ms <= 0) return 0;
     return (latest.position_ms / latest.duration_ms) * 100;
 });
 </script>
@@ -246,8 +254,16 @@ const progressPercent = computed(() => {
     <ContextMenu>
         <ContextMenuTrigger class="w-full h-full block">
             <div
-                class="relative h-full rounded-xl border p-1"
+                class="relative h-full rounded-xl border p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                role="button"
+                tabindex="0"
+                :aria-label="
+                    button?.path
+                        ? `Play ${button.name}`
+                        : 'Choose an audio file'
+                "
                 @click="handlePlay"
+                @keydown="handleCardKeydown"
             >
                 <GlowingEffect
                     v-if="!store.reducedMotion"
@@ -261,7 +277,7 @@ const progressPercent = computed(() => {
                 />
 
                 <div
-                    class="relative flex flex-col items-center justify-center w-full aspect-square transition-all duration-300 group cursor-pointer select-none bg-card/60 backdrop-blur-sm border border-white/5 rounded-lg overflow-hidden"
+                    class="relative flex flex-col items-center justify-center w-full aspect-square transition-all duration-300 group cursor-pointer select-none bg-card/60 border border-white/5 rounded-lg overflow-hidden"
                     :class="[
                         button?.activeInstances && button.activeInstances > 0
                             ? button.isPaused
@@ -279,6 +295,12 @@ const progressPercent = computed(() => {
                         class="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-20"
                     >
                         <button
+                            type="button"
+                            :aria-label="
+                                button.isPaused
+                                    ? `Resume ${button.name}`
+                                    : `Pause ${button.name}`
+                            "
                             @click.stop="handleTogglePause"
                             class="p-1.5 hover:bg-accent rounded-full bg-background/80 shadow-sm border border-border"
                         >
@@ -286,6 +308,8 @@ const progressPercent = computed(() => {
                             <Play v-else :size="14" />
                         </button>
                         <button
+                            type="button"
+                            :aria-label="`Stop ${button.name}`"
                             @click.stop="handleStop"
                             class="p-1.5 hover:bg-accent rounded-full bg-background/80 shadow-sm border border-border text-destructive"
                         >

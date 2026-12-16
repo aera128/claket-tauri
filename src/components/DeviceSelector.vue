@@ -8,14 +8,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { onMounted } from "vue";
 
 const audioStore = useAudioStore();
 const { devices, currentDevice } = storeToRefs(audioStore);
-
-onMounted(() => {
-  audioStore.loadDevices();
-});
 
 const onValueChange = (val: string) => {
   audioStore.setOutputDevice(val);

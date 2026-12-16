@@ -16,6 +16,8 @@
         "title": "Claket",
         "width": 1280,
         "height": 720,
+        "minWidth": 800,
+        "minHeight": 600,
         "decorations": false,
         "dragDropEnabled": true
       }
